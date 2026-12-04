@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DeepSeek 网页对话同步",
+    "description": "定时把 chat.deepseek.com 的历史对话导入到工作区，并用全屏面板浏览。走网页自己的导出包，标题、时间、思考过程、搜索卡片、附件图片都保留；台账保证重复同步不会把同一个会话导入两次。",
+    "detail": "docs/DETAIL.md"
+  }
+}

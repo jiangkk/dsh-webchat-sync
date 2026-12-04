@@ -1,0 +1,24 @@
+# dsh-webchat-sync bundle patch.
+#
+# Installed through the official path — Plugin Manager > Add plugin, or
+# `plugin_manager` action: install_bundle with this directory as the target —
+# the command reconciles dsh.profile.bundles against the installed package and,
+# seeing this declaration, merges this patch. No profile file edits needed.
+#
+# Manual mount equivalent (profile cordis.patch.yml):
+#
+#   - insert:
+#       - id: webchat-sync
+#         name: 'dsh-webchat-sync'
+#
+# Only the Node half loads through this row; the web client half is served
+# through the package's exports["./client"] entry and mounted by the browser
+# boot graph (window.__DSH_BOOT__).
+#
+# Config keys (all optional; the defaults below are what apply() sees when a
+# key is absent). Keep secrets OUT of here: the token lives in the DSH
+# credential store under DEEPSEEK_CHAT_WEB_TOKEN.
+- insert:
+    - id: webchat-sync
+      name: 'dsh-webchat-sync'
+      config: {}
