@@ -186,6 +186,11 @@ export function apply(ctx, config = {}) {
           });
           return send(res, 200, { ok: true, applied, status: engine.snapshot() });
         }
+        if (path === '/relay-error') {
+          const body = await readJsonBody(req);
+          engine.reportRelayFailure(body && typeof body.message === 'string' ? body.message : 'unknown');
+          return send(res, 200, { ok: true });
+        }
         return send(res, 404, { ok: false, error: { code: 'not-found', message: `no route ${path}` } });
       }
       return send(res, 405, { ok: false, error: { code: 'method', message: `${method} is not allowed here` } });

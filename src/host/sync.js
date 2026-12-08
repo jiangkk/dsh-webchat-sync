@@ -10,7 +10,7 @@
  * concurrent import with `busy` anyway, but joining is what the user means).
  */
 
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { buildArchive, copyEntry, readMetadata } from './zip.js';
@@ -24,6 +24,9 @@ const CACHE_KEEP = 2;
 
 /** How long a staged archive waits for the page to pick it up before a new tick replaces it. */
 const PENDING_TTL_MS = 60 * 60 * 1000;
+
+/** Come back this soon after the website accepted a rebuild request: it takes minutes. */
+const REBUILD_RETRY_MS = 3 * 60 * 1000;
 
 /**
  * The importer's conversation entry for one id.
@@ -112,10 +115,13 @@ export function createSyncEngine(options) {
     workspacePath: paths.workspacePath,
     lastResult: null,
     error: null,
+    relayError: null,
     pending: undefined,
   };
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
+  /** Delay the next tick after a requested rebuild, set by the tick itself. */
+  let retryDelay;
   /** @type {Promise<unknown> | null} */
   let inflight = null;
   /** @type {AbortController | null} */
@@ -183,7 +189,7 @@ export function createSyncEngine(options) {
    * @param {number} timeoutMs - how long the page has to pick it up.
    * @returns {Promise<object>} the pending record, safe to publish.
    */
-  async function stagePending(archive, rows, workspace, exportStamp, timeoutMs) {
+  async function stagePending(archive, rows, workspace, exportStamp, timeoutMs, undeliverable = []) {
     const name = `pending-${exportStamp}.zip`;
     await cacheArchive(name, archive, 'pending-');
     const record = {
@@ -197,6 +203,10 @@ export function createSyncEngine(options) {
       createdAt: Date.now(),
       expiresAt: Date.now() + timeoutMs,
       rows,
+      // Index rows whose conversation file is missing from the archive. They are
+      // recorded as seen when the batch completes, otherwise every later batch
+      // would select them again and stage a package containing nothing new.
+      undeliverable,
     };
     status.pending = record;
     return record;
@@ -214,13 +224,19 @@ export function createSyncEngine(options) {
       status.error = { code: 'import-failed', message: report.message || 'the official importer rejected the archive', at: Date.now() };
       return { kept: true };
     }
+    status.relayError = null;
     const failed = new Set((Array.isArray(report.skipped) ? report.skipped : []).map(String));
     const ledger = await store.load();
-    const synced = pending.rows.filter((row) => !failed.has(row.id));
-    const next = markSynced(ledger, synced, pending.exportStamp);
-    await store.save(next);
+    const synced = [
+      ...pending.rows.filter((row) => !failed.has(row.id)),
+      ...(Array.isArray(pending.undeliverable) ? pending.undeliverable : []),
+    ];
+    // Keep the previous export stamp for now: this archive may still hold
+    // conversations this run has not seen. It advances only once nothing is left.
+    const provisional = markSynced(ledger, synced, ledger.exportStamp);
+    await store.save(provisional);
     status.pending = undefined;
-    status.ledgerCount = Object.keys(next.conversations).length;
+    status.ledgerCount = Object.keys(provisional.conversations).length;
     status.lastSuccessAt = Date.now();
     status.lastResult = {
       imported: pending.rows.length - failed.size,
@@ -229,7 +245,65 @@ export function createSyncEngine(options) {
       at: status.lastSuccessAt,
       reason: 'page',
     };
-    return { imported: status.lastResult.imported, failed: failed.size, ledgerCount: status.ledgerCount };
+    let stagedNext = null;
+    try {
+      stagedNext = await stageNextFromCache(pending.exportStamp);
+    } catch (error) {
+      log.warn(`webchat-sync: could not stage the next batch: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (stagedNext === null) await store.save(markSynced(provisional, [], pending.exportStamp));
+    return {
+      imported: status.lastResult.imported,
+      failed: failed.size,
+      ledgerCount: status.ledgerCount,
+      stagedNext: stagedNext ? stagedNext.conversations : 0,
+    };
+  }
+
+  /**
+   * Stage the next batch from the archive already on disk.
+   *
+   * One export usually holds more conversations than `maxSessions`, and waiting
+   * for the website to rebuild the archive (about weekly) just to import the
+   * next 200 is the difference between "catch up in one run" and "catch up in
+   * two months". The downloaded archive stays cached, so the next batch is a
+   * cheap re-read plus a filtered rebuild — no network.
+   *
+   * @param {number} exportStamp - `exported_at` of the cached archive.
+   * @returns {Promise<object | null>} the staged record, or null when the archive is exhausted.
+   */
+  async function stageNextFromCache(exportStamp) {
+    const file = join(paths.cacheDir, `export-${exportStamp}.zip`);
+    let bytes;
+    try {
+      bytes = new Uint8Array(await readFile(file));
+    } catch {
+      return null;
+    }
+    const ledger = await store.load();
+    const meta = readMetadata(bytes);
+    const selection = selectFresh(ledger, meta.index, {
+      updatedPolicy: config.updatedPolicy === 'reimport' ? 'reimport' : 'skip',
+    });
+    const capped = capSessions(selection.fresh, config.maxSessions ?? 200);
+    if (capped.kept.length === 0) return null;
+    const missing = [];
+    const filtered = buildFilteredArchive(bytes, meta, capped.kept, missing);
+    const importable = capped.kept.filter((row) => !missing.includes(row.id));
+    const undeliverable = capped.kept.filter((row) => missing.includes(row.id));
+    if (importable.length === 0) return null;
+    const workspace = await ensureWorkspace();
+    return await stagePending(filtered, importable, workspace, exportStamp, PENDING_TTL_MS, undeliverable);
+  }
+
+  /**
+   * Record a failure the page hit while handing the archive to the importer.
+   * @param {string} message - what the page reported.
+   * @returns {void}
+   */
+  function reportRelayFailure(message) {
+    status.relayError = { message: String(message ?? ''), at: Date.now() };
+    log.warn(`webchat-sync: the page could not import the staged archive: ${status.relayError.message}`);
   }
 
   /**
@@ -285,6 +359,12 @@ export function createSyncEngine(options) {
       log.warn('webchat-sync: the staged archive expired before a page imported it; staging again');
       status.pending = undefined;
     }
+    if (status.pending) {
+      // A package is already waiting for the page. Re-staging would replace it
+      // with identical content and, before the cache check below, cost a fresh
+      // 58 MB download for nothing.
+      return { alreadyStaged: true, imported: 0, pendingConversations: status.pending.conversations };
+    }
     const credentials = service('credentials');
     const token = await resolveToken(credentials);
     const state = await fetchExportState({ token, signal });
@@ -293,13 +373,31 @@ export function createSyncEngine(options) {
     status.ledgerCount = Object.keys(ledger.conversations).length;
 
     if (!isNewerExport(ledger, state.exportedAt)) {
+      // The server archive may be the one already downloaded, while the cached
+      // copy still holds conversations this run has not imported — a batch cap,
+      // a lost page, or a restart. Staging from the cache is the only way those
+      // ever get in before the next rebuild, so it runs before the refresh check.
+      let stagedFromCache = null;
+      try {
+        stagedFromCache = await stageNextFromCache(state.exportedAt);
+      } catch (error) {
+        log.warn(`webchat-sync: could not stage from the cached archive: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (stagedFromCache !== null) {
+        return { upToDate: false, staged: stagedFromCache.conversations, stagedFromCache: true, imported: 0 };
+      }
+
       const nowSeconds = Math.floor(Date.now() / 1000);
+      let refreshRequested = false;
       if (config.autoRefresh !== false && shouldRefreshExport(state.expiresAt, nowSeconds, config.refreshAfterHours ?? 24)) {
         const asked = await requestExport({ token, signal });
+        refreshRequested = asked.accepted;
         status.exportRefresh = asked.accepted ? 'requested' : asked.bizMessage || `biz ${asked.bizCode}`;
         log.info(`webchat-sync: export rebuild ${asked.accepted ? 'requested' : `deferred (${status.exportRefresh})`}`);
       }
-      return { upToDate: true, imported: 0 };
+      // A rebuild takes minutes, so the caller schedules a short retry instead of
+      // waiting a whole interval — otherwise this tick looks like a no-op.
+      return { upToDate: true, imported: 0, refreshRequested };
     }
 
     if (!state.url) throw new SyncError('export-failed', 'the server reports a finished export without a download link');
@@ -335,7 +433,8 @@ export function createSyncEngine(options) {
     const importable = capped.kept.filter((row) => !missing.includes(row.id));
 
     const workspace = await ensureWorkspace();
-    const pending = await stagePending(filtered, importable, workspace, state.exportedAt, PENDING_TTL_MS);
+    const undeliverable = capped.kept.filter((row) => missing.includes(row.id));
+    const pending = await stagePending(filtered, importable, workspace, state.exportedAt, PENDING_TTL_MS, undeliverable);
     log.info(`webchat-sync: staged ${importable.length} conversation(s) for the page to import (${pending.id})`);
 
     return {
@@ -409,7 +508,10 @@ export function createSyncEngine(options) {
     if (timer !== undefined) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = undefined;
-      void runOnce('schedule').catch(() => {}).finally(() => { schedule(undefined); });
+      void runOnce('schedule')
+        .then((summary) => { retryDelay = summary && summary.refreshRequested ? REBUILD_RETRY_MS : undefined; })
+        .catch(() => { retryDelay = undefined; })
+        .finally(() => { schedule(retryDelay); });
     }, wait);
     if (typeof timer.unref === 'function') timer.unref();
   }
@@ -455,6 +557,7 @@ export function createSyncEngine(options) {
       ledgerCount: status.ledgerCount,
       workspacePath: status.workspacePath,
       lastResult: status.lastResult,
+      relayError: status.relayError,
       pending: status.pending
         ? {
           id: status.pending.id,
@@ -477,5 +580,5 @@ export function createSyncEngine(options) {
     };
   }
 
-  return { runOnce, start, stop, snapshot, completeImport, pendingArchive };
+  return { runOnce, start, stop, snapshot, completeImport, pendingArchive, reportRelayFailure };
 }

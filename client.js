@@ -295,45 +295,53 @@ window.__ModuleLoader__.load({
       if (relayInFlight !== null) return relayInFlight;
       const { refreshSessions, signal } = options;
       relayInFlight = (async () => {
-        const status = await callApi('/status');
-        const pending = status?.pending;
-        if (!pending || !pending.id) return { skipped: true };
-        const archive = await fetch(`${API}/pending/archive`, { credentials: 'same-origin', signal });
-        if (!archive.ok) throw new Error(`staged archive: HTTP ${archive.status}`);
-        const blob = await archive.blob();
-        const url = new URL(
-          `api/deepseek-chat-import/archive?${new URLSearchParams({ workspaceId: pending.workspaceId })}`,
-          document.baseURI,
-        );
-        const bridge = typeof window !== 'undefined' ? window.__DSH_TRANSPORT__ : undefined;
-        const carrier = bridge && typeof bridge.fetch === 'function' ? bridge.fetch : fetch;
-        const response = await carrier(url.href, {
-          method: 'POST',
-          body: blob,
-          headers: { 'content-type': 'application/octet-stream' },
-          signal,
-        });
-        if (!response.ok) throw new Error(`import upload: HTTP ${response.status}`);
-        const text = await response.text();
-        let outcome = null;
-        for (const line of text.split('\n')) {
-          if (line.trim() === '') continue;
-          let parsed;
-          try { parsed = JSON.parse(line); } catch { continue; }
-          // Progress lines carry no UI of their own; only the outcome matters here.
-          if (parsed && parsed.outcome) outcome = parsed.outcome;
+        try {
+          const status = await callApi('/status');
+          const pending = status?.pending;
+          if (!pending || !pending.id) return { skipped: true };
+          const archive = await fetch(`${API}/pending/archive`, { credentials: 'same-origin', signal });
+          if (!archive.ok) throw new Error(`staged archive: HTTP ${archive.status}`);
+          const blob = await archive.blob();
+          const url = new URL(
+            `api/deepseek-chat-import/archive?${new URLSearchParams({ workspaceId: pending.workspaceId })}`,
+            document.baseURI,
+          );
+          const bridge = typeof window !== 'undefined' ? window.__DSH_TRANSPORT__ : undefined;
+          const carrier = bridge && typeof bridge.fetch === 'function' ? bridge.fetch : fetch;
+          const response = await carrier(url.href, {
+            method: 'POST',
+            body: blob,
+            headers: { 'content-type': 'application/octet-stream' },
+            signal,
+          });
+          if (!response.ok) throw new Error(`import upload: HTTP ${response.status}`);
+          const text = await response.text();
+          let outcome = null;
+          for (const line of text.split('\n')) {
+            if (line.trim() === '') continue;
+            let parsed;
+            try { parsed = JSON.parse(line); } catch { continue; }
+            // Progress lines carry no UI of their own; only the outcome matters here.
+            if (parsed && parsed.outcome) outcome = parsed.outcome;
+          }
+          if (outcome === null) throw new Error('the importer returned no outcome line');
+          const ok = outcome.ok === true;
+          const skipped = ok && Array.isArray(outcome.value?.skipped)
+            ? outcome.value.skipped.map((entry) => entry && entry.conversationId).filter(Boolean)
+            : [];
+          await callApi('/complete', {
+            method: 'POST',
+            body: { id: pending.id, ok, skipped, message: ok ? '' : String(outcome.error?.message ?? '') },
+          });
+          if (typeof refreshSessions === 'function') await refreshSessions();
+          return { ok, imported: ok ? (outcome.value?.sessionIds?.length ?? 0) : 0 };
+        } catch (error) {
+          // A silent failure here is what makes "sync does nothing" impossible to
+          // diagnose, so the reason is forwarded to the Host and shown in the panel.
+          const message = error instanceof Error ? error.message : String(error);
+          await callApi('/relay-error', { method: 'POST', body: { message } }).catch(() => {});
+          throw error;
         }
-        if (outcome === null) throw new Error('the importer returned no outcome line');
-        const ok = outcome.ok === true;
-        const skipped = ok && Array.isArray(outcome.value?.skipped)
-          ? outcome.value.skipped.map((entry) => entry && entry.conversationId).filter(Boolean)
-          : [];
-        await callApi('/complete', {
-          method: 'POST',
-          body: { id: pending.id, ok, skipped, message: ok ? '' : String(outcome.error?.message ?? '') },
-        });
-        if (typeof refreshSessions === 'function') await refreshSessions();
-        return { ok, imported: ok ? (outcome.value?.sessionIds?.length ?? 0) : 0 };
       })().finally(() => { relayInFlight = null; });
       return relayInFlight;
     }
@@ -513,6 +521,14 @@ window.__ModuleLoader__.load({
         }, []);
 
         useEffect(() => {
+          if (!status?.pending?.id) return undefined;
+          const relay = props.drainPending;
+          if (typeof relay !== 'function') return undefined;
+          void relay().then(() => loadStatus()).catch(() => { void loadStatus(); });
+          return undefined;
+        }, [status?.pending?.id, props.drainPending, loadStatus]);
+
+        useEffect(() => {
           const timer = setTimeout(() => { searchRef.current?.focus(); }, 30);
           return () => { clearTimeout(timer); };
         }, []);
@@ -610,8 +626,10 @@ window.__ModuleLoader__.load({
           lastResult && lastResult.imported === 0 && lastResult.upToDate === false ? h('span', null, translator('status.uptodate')) : null,
           status?.ledgerCount ? h('span', null, translator('status.ledger', { n: status.ledgerCount })) : null,
           targetPath ? h('span', null, translator('status.workspace', { path: targetPath })) : null,
-          (errorCode || statusError)
-            ? h('span', { className: 'wcs-err' }, `${translator('error.title')}: ${errorText || statusError || ''}${status?.error?.message ? ` — ${status.error.message}` : ''}`)
+          (errorCode || statusError || status?.relayError)
+            ? h('span', { className: 'wcs-err' },
+              `${translator('error.title')}: `
+              + [errorText, statusError, status?.relayError?.message].filter(Boolean).join(' — '))
             : null),
         h('div', { className: 'wcs-tools' },
           h('input', {

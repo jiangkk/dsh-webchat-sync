@@ -19,7 +19,10 @@ import {
   buildArchive, copyEntry, findEndOfCentralDirectory, readCentralDirectory, readEntry, readMetadata, ZipError,
 } from '../src/host/zip.js';
 import { cacheDir, dataDir, expandPath, harnessHome, stateFile, workspacePath } from '../src/host/paths.js';
-import { buildFilteredArchive } from '../src/host/sync.js';
+import { buildFilteredArchive, createSyncEngine } from '../src/host/sync.js';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { clientHeaders, fetchExportState, requestExport, SyncError } from '../src/host/web.js';
 
 /* ------------------------------------------------------------------ ledger */
@@ -305,4 +308,118 @@ test('a deflated entry round-trips through the raw inflater', () => {
   const start = 30 + headerName + headerExtra;
   const inflated = inflateRawSync(archive.subarray(start, start + entry.compressedSize));
   assert.equal(text(new Uint8Array(inflated)), 'x'.repeat(5000));
+});
+/* ------------------------------------------------------------------ engine */
+
+test('one archive is consumed in batches, and the stamp advances only at the end', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wcs-engine-'));
+  const stamp = 1_700_000_000;
+  const ids = ['a', 'b', 'c'];
+  const source = buildArchive([
+    { name: 'manifest.json', data: utf8('{"export_format_version":3}') },
+    {
+      name: 'chat_session_index.json',
+      data: utf8(JSON.stringify(ids.map((id, index) => ({
+        id, title: `T-${id}`, updated_at: new Date(1_700_000_000_000 - index * 1000).toISOString(),
+      })))),
+    },
+    ...ids.map((id) => ({ name: `chat_sessions/${id}.json`, data: utf8(JSON.stringify({ id })) })),
+  ]);
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('download_export_history')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        data: { biz_code: 0, biz_data: { status: 'FINISHED', history_download_url: 'https://cdn/export.zip', exported_at: stamp, expires_at: stamp + 604800 } },
+      }), { status: 200 });
+    }
+    return new Response(source, { status: 200 });
+  };
+  const log = { info() {}, warn() {}, error() {} };
+  const ctx = {
+    get(name) {
+      if (name === 'credentials') return { resolve: async () => ({ value: 'token' }) };
+      if (name === 'workspaceRegistry') {
+        return { create: async (path, title) => ({ id: 'ws-1', path, title, attachSession: async () => {} }) };
+      }
+      return undefined;
+    },
+    logger: log,
+  };
+  const engine = createSyncEngine({
+    ctx,
+    config: { maxSessions: 2, autoRefresh: false },
+    paths: { cacheDir: join(dir, 'cache'), stateFile: join(dir, 'state.json'), workspacePath: join(dir, 'ws') },
+    log,
+  });
+  try {
+    const first = await engine.runOnce('manual');
+    assert.equal(first.staged, 2, 'only maxSessions conversations are staged first');
+
+    const one = await engine.completeImport({ id: engine.snapshot().pending.id, ok: true, skipped: [] });
+    assert.equal(one.stagedNext, 1, 'the same cached archive yields the next batch with no new download');
+    assert.equal(engine.snapshot().pending.conversations, 1);
+
+    const two = await engine.completeImport({ id: engine.snapshot().pending.id, ok: true, skipped: [] });
+    assert.equal(two.stagedNext, 0, 'nothing is left to stage');
+
+    const ledger = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8'));
+    assert.deepEqual(Object.keys(ledger.conversations).sort(), ['a', 'b', 'c']);
+    assert.equal(ledger.exportStamp, stamp, 'the export counts as consumed only when every row is in');
+
+    const again = await engine.runOnce('manual');
+    assert.equal(again.upToDate, true, 'a fully consumed archive is not re-downloaded');
+  } finally {
+    globalThis.fetch = original;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a staged package is not replaced while it waits for the page', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wcs-pending-'));
+  const stamp = 1_700_000_001;
+  const source = buildArchive([
+    { name: 'manifest.json', data: utf8('{"export_format_version":3}') },
+    { name: 'chat_session_index.json', data: utf8(JSON.stringify([{ id: 'a', updated_at: '2026-01-01T00:00:00.000Z' }])) },
+    { name: 'chat_sessions/a.json', data: utf8('{"id":"a"}') },
+  ]);
+  const original = globalThis.fetch;
+  let downloads = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('download_export_history')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        data: { biz_code: 0, biz_data: { status: 'FINISHED', history_download_url: 'https://cdn/export.zip', exported_at: stamp, expires_at: stamp + 604800 } },
+      }), { status: 200 });
+    }
+    downloads += 1;
+    return new Response(source, { status: 200 });
+  };
+  const log = { info() {}, warn() {}, error() {} };
+  const ctx = {
+    get(name) {
+      if (name === 'credentials') return { resolve: async () => ({ value: 'token' }) };
+      if (name === 'workspaceRegistry') {
+        return { create: async (path, title) => ({ id: 'ws-2', path, title, attachSession: async () => {} }) };
+      }
+      return undefined;
+    },
+    logger: log,
+  };
+  const engine = createSyncEngine({
+    ctx,
+    config: { maxSessions: 200, autoRefresh: false },
+    paths: { cacheDir: join(dir, 'cache'), stateFile: join(dir, 'state.json'), workspacePath: join(dir, 'ws') },
+    log,
+  });
+  try {
+    await engine.runOnce('manual');
+    assert.equal(downloads, 1);
+    const second = await engine.runOnce('manual');
+    assert.equal(second.alreadyStaged, true, 'a waiting package short-circuits the tick');
+    assert.equal(downloads, 1, 'and no second download happens');
+  } finally {
+    globalThis.fetch = original;
+    await rm(dir, { recursive: true, force: true });
+  }
 });

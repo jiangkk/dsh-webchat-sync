@@ -43,5 +43,6 @@ as "not now" and retried on a later tick.
 - A conversation that was already imported is not updated when you continue it
   on the website. Set `updatedPolicy` to `reimport` to import the newer copy as
   a second Session.
-- One sync imports at most `maxSessions` conversations. Additional new ones are
-  picked up by later syncs, newest first.
+- One batch imports at most `maxSessions` conversations. The next batch is taken
+  from the same cached archive without downloading it again, and the archive
+  counts as consumed only once every new conversation in it has been imported.

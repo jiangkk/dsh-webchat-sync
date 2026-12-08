@@ -30,7 +30,7 @@
 1. **按网页会话版本去重。** `selectFresh` 用会话 `id` 查台账，用网页 `updated_at` 判断版本。默认 `skip` 跳过已导入会话的更新；`reimport` 允许更新版本作为第二个会话导入。记账时保存该版本的 `updated_at`，以便下次比较。
 2. **让过滤索引与包内容一致。** 保留 `manifest.json`，重建 `chat_session_index.json`，随选中会话复制会话文件和附件。源包中没有任何匹配条目的 ID 应列入 `missing`，从过滤索引和待导入名单中剔除。
 3. **按导入器的最终结果记账。** 页面通过 `drainPending` 获取待导入包，以 owner 身份向官方接口提交，并从 NDJSON 读取最终 `outcome`。宿主收到 `/complete` 后先核对批次 ID。成功时只记录该批次中未列入 `skipped` 的会话；整批失败时保留待导入包；批次 ID 已失效时忽略回报。面板和后台检查共用同一个进行中的代传，避免同一页面重复提交。
-4. **区分会话版本和整包进度。** `maxSessions` 按更新时间从新到旧截取一批。当前实现完成一批后就推进整份导出的 `exportStamp`，下一次同步会跳过同一导出。因此，同一份导出里超过上限的会话要等更新的导出包。修改续批行为时，要同时核对批次选择、成功回报和导出时间戳的推进时机。
+4. **区分会话版本和整包进度，续批不能退回单批。** `maxSessions` 按更新时间从新到旧截取一批；一批导完后 `completeImport` 会调 `stageNextFromCache`，从缓存里的 `export-<stamp>.zip` 接着备下一批，**不重新下载**。`exportStamp` 只在整份导出的新会话全部导完时才推进，推进早了剩余会话就会被永久挡住。三处配套约束缺一不可：`performTick` 在「服务器没有更新的导出包」时也要检查缓存（否则页面丢失、插件重载或批次上限都会造成死锁）；已有待导入包时直接返回 `alreadyStaged`，不重复下载；包里缺条目的会话记为已见，否则每批都会重新选中它。`tests/smoke.mjs` 的 `one archive is consumed in batches…` 与 `a staged package is not replaced…` 锁住这些行为。
 
 ## 开发与验证
 
@@ -46,5 +46,5 @@
 
 ## 文档与提交
 
-- 安装、凭证、配置和已知限制见 [README.md](README.md)。英文流程说明见 [docs/DETAIL.md](docs/DETAIL.md)。行为变更时同步更新受影响的章节。涉及续批时尤其要核对英文说明，其中“后续同步会继续处理”的描述与当前 `exportStamp` 行为有出入。
+- 安装、凭证、配置和已知限制见 [README.md](README.md)。英文流程说明见 [docs/DETAIL.md](docs/DETAIL.md)。行为变更时同步更新受影响的章节，包括英文说明里关于批次上限和续批的描述。
 - 当前检出没有可用的 Git 历史。提交标题用祈使句概括行为变化，例如 `Preserve attachments in filtered archives`。PR 写明行为变化、验证结果并关联已有 issue；面板有可见变化时附截图。
