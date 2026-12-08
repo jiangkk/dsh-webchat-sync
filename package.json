@@ -21,7 +21,8 @@
     "docs",
     "icon.svg",
     "README.md",
-    "AGENTS.md"
+    "AGENTS.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20",
