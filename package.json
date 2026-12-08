@@ -1,9 +1,8 @@
 {
   "name": "dsh-webchat-sync",
   "version": "0.1.0",
-  "private": true,
-  "type": "module",
   "description": "Sync DeepSeek web (chat.deepseek.com) conversations into DSH on a schedule, and browse them in a full-screen panel. Turns on the existing export endpoint: the token comes from the DSH credential store, the export runs as a background job on DeepSeek's side, and each new conversation lands as a real Session through the official import converter.",
+  "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
@@ -56,5 +55,16 @@
     "deepseek-chat",
     "sync"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jiangkk/dsh-webchat-sync.git"
+  },
+  "homepage": "https://github.com/jiangkk/dsh-webchat-sync#readme",
+  "bugs": {
+    "url": "https://github.com/jiangkk/dsh-webchat-sync/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }

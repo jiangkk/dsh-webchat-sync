@@ -44,6 +44,13 @@
 | `npm test` | 用 `node:test` 运行 `tests/smoke.mjs`，覆盖台账选择、ZIP 与过滤包、路径默认值及网页 API 响应。改动相关行为时补对应断言，例如同时检查跳过的会话 ID、过滤后的索引或附件字节。 |
 | DSH 实机验证 | 通过 Plugin Manager 添加本目录，配置 `DEEPSEEK_CHAT_WEB_TOKEN`，保持页面打开。在面板点“立即同步”，确认预期会话出现在目标工作区并能打开。涉及附件时，选带附件的会话核对。 |
 
+## 发布与上架
+
+1. **发布 npm**：`private` 已移除，`publishConfig.access` 是 `public`。改完版本号后 `npm publish`（需要先 `npm login`）。市场索引的 `source` 是 `{type:'npm'}`，没上 npm 就不会出现在 Discover 里。
+2. **市场收录**：仓库根目录的 `market-entry.yml` 是给 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 的条目。复制成对方的 `data/plugins/jiangkk__dsh-webchat-sync.yml`，PR 只提交这一个文件；官方 Discover 索引和 dsh-market 都由这份列表生成。拷贝时去掉文件里的注释——提交的 YAML 就是数据，注释会跟着进去。
+3. **展示素材**：`assets/icon-180.png` 是市场卡片用的位图（市场不收 SVG，且要求 GitHub 托管，所以条目里用 raw 链接）；`icon.svg` 仍是插件自身的矢量图标。两者是同一个标记，改一个就要同步另一个。
+4. **详情页**：`docs/DETAIL.md` 与 `docs/DETAIL.zh.md` 各自只有一行图片，正文写在 `locale/*.json` 的 `meta.description` 里，别在详情文档里另起章节。`docs/preview.svg` 必须自包含：不能有 `<text>`、`<script>`、`<style>`、远程资源，明暗主题下都要能看。
+
 ## 文档与提交
 
 - 安装、凭证、配置和已知限制见 [README.md](README.md)。英文流程说明见 [docs/DETAIL.md](docs/DETAIL.md)。行为变更时同步更新受影响的章节，包括英文说明里关于批次上限和续批的描述。

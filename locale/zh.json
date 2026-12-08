@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DeepSeek 网页对话同步",
-    "description": "定时把 chat.deepseek.com 的历史对话导入到工作区，并用全屏面板浏览。走网页自己的导出包，标题、时间、思考过程、搜索卡片、附件图片都保留；台账保证重复同步不会把同一个会话导入两次。",
-    "detail": "docs/DETAIL.md"
+    "description": "定时把 chat.deepseek.com 的历史对话导入工作区，并用「新会话」旁刷新按钮打开的全屏面板浏览。走网页自己的导出包，标题、原始时间、思考过程、搜索卡片、附件图片都保留；台账保证同一个会话不会重复导入。需要 DSH 凭证库里的 DEEPSEEK_CHAT_WEB_TOKEN，且导入时需要 DSH 页面开着。",
+    "detail": "docs/DETAIL.zh.md"
   }
 }

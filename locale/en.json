@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DeepSeek web chat sync",
-    "description": "Imports chat.deepseek.com conversations into a Workspace on a schedule and browses them in a full-screen panel. Uses the website's own export archive, so titles, timestamps, reasoning, search cards, and attached images survive; a ledger keeps repeated syncs from importing a conversation twice.",
+    "description": "Imports chat.deepseek.com conversations into a Workspace on a schedule and browses them in a full-screen panel opened from the refresh button beside New session. Uses the website's own export archive, so titles, timestamps, reasoning, search cards, and attached images survive; a ledger keeps repeated syncs from importing a conversation twice. Needs the DEEPSEEK_CHAT_WEB_TOKEN credential in the DSH credential store, and an import needs the DSH page open.",
     "detail": "docs/DETAIL.md"
   }
 }

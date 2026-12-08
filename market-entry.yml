@@ -1,0 +1,14 @@
+# Entry for github.com/awesome-dsh-plugin/awesome-dsh-plugin.
+# Copy this file to data/plugins/jiangkk__dsh-webchat-sync.yml in that repository
+# and open a pull request with only that file. Both the official Discover index
+# and the dsh-market app are generated from it.
+#
+# Keep this file comment-free when copying: the submitted YAML is data, so a
+# comment carried over becomes part of the entry.
+url: https://github.com/jiangkk/dsh-webchat-sync
+name: jiangkk/dsh-webchat-sync
+category: session
+description:
+  en: Syncs chat.deepseek.com conversations into a DSH workspace on a schedule and browses them in a searchable panel.
+  zh: 定时把 chat.deepseek.com 的历史对话同步进 DSH 工作区，并在可搜索的面板里浏览。
+icon: https://raw.githubusercontent.com/jiangkk/dsh-webchat-sync/main/assets/icon-180.png
